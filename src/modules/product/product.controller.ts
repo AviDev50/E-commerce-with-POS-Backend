@@ -1,14 +1,14 @@
+import fs from "fs/promises";
 import { Request, Response } from "express";
 import * as productService from "./product.service.js";
-import fs from "fs/promises";
 import { compressToWebp, removeUploadedFiles } from "../../utils/compressImage.js";
 
 export async function upsertColourImages(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[]) || [];
   let images: string[] = [];
   try {
     const productId = req.params.id as string;
     const { attributeValueId } = req.body;
-    const files = (req.files as Express.Multer.File[]) || [];
 
     if (!attributeValueId || files.length === 0) {
       await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
@@ -25,7 +25,7 @@ export async function upsertColourImages(req: Request, res: Response) {
     );
     return res.status(200).json({ message: "Colour images saved", data });
   } catch (error: any) {
-    await removeUploadedFiles(images); // fail hua to nayi files bhi saaf
+    await removeUploadedFiles(images);
     return res.status(400).json({ message: error.message });
   }
 }
@@ -33,31 +33,22 @@ export async function upsertColourImages(req: Request, res: Response) {
 // ==================== PRODUCT CONTROLLERS ====================
 
 export async function createProduct(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[]) || [];
+  let images: string[] = [];
   try {
     const {
-      name,
-      slug,
-      description,
-      sku,
-      price,
-      mrp,
-      costPrice,
-      taxClassId,
-      categoryId,
-      stock,
-      lowStockThreshold,
-      isReturnable,
-      returnPolicyText,
+      name, slug, description, sku, price, mrp, costPrice, taxClassId,
+      categoryId, stock, lowStockThreshold, isReturnable, returnPolicyText,
     } = req.body;
 
     if (!name || !sku || !price) {
+      await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
       return res
         .status(400)
         .json({ message: "name, sku, and price are required" });
     }
 
-    const files = (req.files as Express.Multer.File[]) || [];
-    const images = files.map((file) => `/uploads/${file.filename}`);
+    images = await Promise.all(files.map(compressToWebp));
 
     const product = await productService.createProductService({
       name,
@@ -70,9 +61,7 @@ export async function createProduct(req: Request, res: Response) {
       taxClassId,
       categoryId,
       stock: stock ? Number(stock) : undefined,
-      lowStockThreshold: lowStockThreshold
-        ? Number(lowStockThreshold)
-        : undefined,
+      lowStockThreshold: lowStockThreshold ? Number(lowStockThreshold) : undefined,
       images,
       isReturnable:
         isReturnable !== undefined
@@ -83,6 +72,7 @@ export async function createProduct(req: Request, res: Response) {
 
     return res.status(201).json({ message: "Product created", data: product });
   } catch (error: any) {
+    await removeUploadedFiles(images);
     return res.status(400).json({ message: error.message });
   }
 }
@@ -126,30 +116,17 @@ export async function getProductById(req: Request, res: Response) {
 }
 
 export async function updateProduct(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[]) || [];
+  let images: string[] | undefined;
   try {
     const id = req.params.id as string;
     const {
-      name,
-      slug,
-      description,
-      sku,
-      price,
-      mrp,
-      costPrice,
-      taxClassId,
-      categoryId,
-      stock,
-      lowStockThreshold,
-      isActive,
-      isReturnable,
-      returnPolicyText,
+      name, slug, description, sku, price, mrp, costPrice, taxClassId,
+      categoryId, stock, lowStockThreshold, isActive, isReturnable, returnPolicyText,
     } = req.body;
 
-    const files = (req.files as Express.Multer.File[]) || [];
-    const images =
-      files.length > 0
-        ? files.map((file) => `/uploads/${file.filename}`)
-        : undefined;
+    images =
+      files.length > 0 ? await Promise.all(files.map(compressToWebp)) : undefined;
 
     const product = await productService.updateProductService(id, {
       name,
@@ -162,14 +139,10 @@ export async function updateProduct(req: Request, res: Response) {
       taxClassId,
       categoryId,
       stock: stock ? Number(stock) : undefined,
-      lowStockThreshold: lowStockThreshold
-        ? Number(lowStockThreshold)
-        : undefined,
+      lowStockThreshold: lowStockThreshold ? Number(lowStockThreshold) : undefined,
       images,
       isActive:
-        isActive !== undefined
-          ? isActive === "true" || isActive === true
-          : undefined,
+        isActive !== undefined ? isActive === "true" || isActive === true : undefined,
       isReturnable:
         isReturnable !== undefined
           ? isReturnable === "true" || isReturnable === true
@@ -179,6 +152,7 @@ export async function updateProduct(req: Request, res: Response) {
 
     return res.status(200).json({ message: "Product updated", data: product });
   } catch (error: any) {
+    if (images) await removeUploadedFiles(images);
     return res.status(400).json({ message: error.message });
   }
 }
@@ -272,15 +246,14 @@ export async function generateVariants(req: Request, res: Response) {
 }
 
 export async function updateVariant(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[]) || [];
+  let images: string[] | undefined;
   try {
     const variantId = req.params.variantId as string;
     const { name, price, mrp, stock } = req.body;
 
-    const files = (req.files as Express.Multer.File[]) || [];
-    const images =
-      files.length > 0
-        ? files.map((file) => `/uploads/${file.filename}`)
-        : undefined;
+    images =
+      files.length > 0 ? await Promise.all(files.map(compressToWebp)) : undefined;
 
     const variant = await productService.updateVariantService(variantId, {
       name,
@@ -292,6 +265,7 @@ export async function updateVariant(req: Request, res: Response) {
 
     return res.status(200).json({ message: "Variant updated", data: variant });
   } catch (error: any) {
+    if (images) await removeUploadedFiles(images);
     return res.status(400).json({ message: error.message });
   }
 }
