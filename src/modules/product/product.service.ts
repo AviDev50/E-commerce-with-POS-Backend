@@ -1,6 +1,7 @@
 import prisma from "../../config/db.js";
 import { Prisma } from "@prisma/client";
 import { formatImageUrl, formatImageUrls } from "../../utils/formatImageUrl.js";
+import {removeUploadedFiles } from "../../utils/compressImage.js";
 
 interface CreateProductInput {
   name: string;
@@ -216,6 +217,8 @@ export async function getProductByIdService(
   const resolvedReturnPolicyText =
     product.returnPolicyText ?? product.category?.returnPolicyText ?? null;
 
+const colourMap = await colourImageMap(id);
+
   return {
     ...formatted,
     isReturnable: resolvedIsReturnable,
@@ -228,10 +231,7 @@ export async function getProductByIdService(
             : null,
         }
       : null,
-    variants: product.variants.map((v) => ({
-      ...v,
-      images: formatImageUrls(JSON.parse(v.images || "[]")),
-    })),
+  variants: product.variants.map((v) => resolveVariantImages(v, colourMap)),
     reviews: product.reviews.map((r) => {
       const date = new Date(r.createdAt);
       const day = String(date.getDate()).padStart(2, "0");
@@ -388,10 +388,8 @@ export async function getVariantsByProductService(
     },
   });
 
-  return variants.map((v) => ({
-    ...v,
-    images: formatImageUrls(JSON.parse(v.images || "[]")),
-  }));
+const colourMap = await colourImageMap(productId);
+return variants.map((v) => resolveVariantImages(v, colourMap));
 }
 
 export async function deleteVariantService(variantId: string) {
@@ -692,3 +690,71 @@ export async function setVariantStatusService(
 }
 
 // getProductByIdService we start from here
+
+const isColourAttribute = (name: string) =>
+  ["color", "colour"].includes(name.trim().toLowerCase());
+
+async function colourImageMap(productId: string) {
+  const rows = await prisma.productColorImage.findMany({ where: { productId } });
+  return new Map(
+    rows.map((r) => [r.attributeValueId, safeParseImages(r.images, `colour ${r.id}`)]),
+  );
+}
+
+function resolveVariantImages<
+  V extends {
+    id: string;
+    images: string | null;
+    attributeValues: {
+      attributeValueId: string;
+      attributeValue: { value: string; attribute: { name: string } };
+    }[];
+  },
+>(v: V, colourMap: Map<string, string[]>) {
+  const own = safeParseImages(v.images, `variant ${v.id}`);
+  const colourAv = v.attributeValues.find((x) =>
+    isColourAttribute(x.attributeValue.attribute.name),
+  );
+  const colourId = colourAv?.attributeValueId ?? null;
+  const imgs = own.length ? own : colourId ? (colourMap.get(colourId) ?? []) : [];
+
+  return {
+    ...v,
+    colorValueId: colourId,
+    colorName: colourAv?.attributeValue.value ?? null,
+    images: formatImageUrls(imgs), // khaali ho to frontend product images dikhaye
+  };
+}
+
+export async function upsertColourImagesService(
+  productId: string,
+  attributeValueId: string,
+  images: string[],
+) {
+  const product = await prisma.product.findUnique({ where: { id: productId } });
+  if (!product) throw new Error("Product not found");
+
+  const used = await prisma.variantAttributeValue.findFirst({
+    where: { attributeValueId, variant: { productId } },
+  });
+  if (!used) throw new Error("This colour is not used in any variant of this product");
+
+  const where = { productId_attributeValueId: { productId, attributeValueId } };
+  const existing = await prisma.productColorImage.findUnique({ where });
+
+  await prisma.productColorImage.upsert({
+    where,
+    create: { productId, attributeValueId, images: JSON.stringify(images) },
+    update: { images: JSON.stringify(images) },
+  });
+
+  // replace: purani files disk se hata do, yahi server weight bachata hai
+  if (existing) {
+    await removeUploadedFiles(safeParseImages(existing.images, `colour ${existing.id}`));
+  }
+
+  return { productId, attributeValueId, images: formatImageUrls(images) };
+}
+
+
+
