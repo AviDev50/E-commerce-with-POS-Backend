@@ -240,7 +240,7 @@ const colourMap = await colourImageMap(id);
 
       return {
         ...r,
-        images: formatImageUrls(JSON.parse(r.images || "[]")),
+      images: formatImageUrls(safeParseImages(r.images, `review ${r.id}`)),
         createdAtFormatted: `${day}-${month}-${year}`,
       };
     }),
@@ -289,6 +289,9 @@ export async function updateProductService(
     where: { id },
     data: updateData,
   });
+  if (images) {
+  await removeUploadedFiles(safeParseImages(existing.images, `product ${id}`));
+}
   return withFullImageUrls(updated);
 }
 
@@ -433,10 +436,13 @@ export async function updateVariantService(
       },
     },
   });
+  if (data.images) {
+  await removeUploadedFiles(safeParseImages(existing.images, `variant ${variantId}`));
+}
 
   return {
     ...variant,
-    images: formatImageUrls(JSON.parse(variant.images || "[]")),
+    images: formatImageUrls(safeParseImages(variant.images, `variant ${variantId}`)),
   };
 }
 
@@ -599,11 +605,33 @@ export async function getProductsForPosService(query: PosProductSearchQuery) {
           price: true,
           stock: true,
           images: true,
+          attributeValues: {
+            select: {
+              attributeValueId: true,
+              attributeValue: {
+                select: { value: true, attribute: { select: { name: true } } },
+              },
+            },
+          },
         },
       },
     },
     orderBy: { name: "asc" },
   });
+
+    // saare products ki colour images ek hi query me (N+1 nahi)
+  const colourRows = await prisma.productColorImage.findMany({
+    where: { productId: { in: products.map((p) => p.id) } },
+  });
+  const colourByProduct = new Map<string, Map<string, string[]>>();
+  for (const r of colourRows) {
+    if (!colourByProduct.has(r.productId)) {
+      colourByProduct.set(r.productId, new Map());
+    }
+    colourByProduct
+      .get(r.productId)!
+      .set(r.attributeValueId, safeParseImages(r.images, `colour ${r.id}`));
+  }
 
   const withStockInfo = products.map((p) => {
     const hasVariants = p.variants.length > 0; // _count inactive bhi gin leta hai, isliye variants.length
@@ -624,6 +652,14 @@ export async function getProductsForPosService(query: PosProductSearchQuery) {
       inStock,
       variants: p.variants.map((v) => {
         const vImgs = safeParseImages(v.images, `variant ${v.id}`);
+        const colourId = v.attributeValues.find((x) =>
+          isColourAttribute(x.attributeValue.attribute.name),
+        )?.attributeValueId;
+        const cImgs = colourId
+          ? (colourByProduct.get(p.id)?.get(colourId) ?? [])
+          : [];
+        const imgs = vImgs.length > 0 ? vImgs : cImgs; // resolveVariantImages jaisi hi priority
+
         return {
           id: v.id,
           name: v.name,
@@ -631,7 +667,7 @@ export async function getProductsForPosService(query: PosProductSearchQuery) {
           price: Number(v.price),
           stock: v.stock,
           inStock: v.stock > 0,
-          image: vImgs.length > 0 ? formatImageUrl(vImgs[0]) : null,
+          image: imgs.length > 0 ? formatImageUrl(imgs[0]) : null,
         };
       }),
     };

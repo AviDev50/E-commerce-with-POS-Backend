@@ -4,6 +4,9 @@ import { formatImageUrl } from "../../utils/formatImageUrl.js";
 import { resolveTaxBreakdown } from "../../utils/taxCalculator.js";
 //import { formatImageUrl, formatImageUrls } from "../../utils/formatImageUrl";
 
+const isColourAttribute = (name: string) =>
+  ["color", "colour"].includes(name.trim().toLowerCase());
+
 //Helperbina variants wala product, YA kam se kam 1 active variant wala
 export const SELLABLE: Prisma.ProductWhereInput = {
   OR: [
@@ -272,17 +275,42 @@ const product = await prisma.product.findFirst({
           ).toFixed(1),
         )
       : 0;
+        const colourRows = await prisma.productColorImage.findMany({
+    where: { productId: product.id },
+  });
+  const colourMap = new Map(
+    colourRows.map((r) => [
+      r.attributeValueId,
+      parseImages(r.images).map(formatImageUrl),
+    ]),
+  );
 
   const variants = product.variants.map((v) => {
     const { mrp: variantMrp, discountPercent: variantDiscountPercent } =
       computeDiscount(Number(v.price), v.mrp);
+
+    const colourAv = v.attributeValues.find((vav) =>
+      isColourAttribute(vav.attributeValue.attribute.name),
+    );
+    const colourId = colourAv?.attributeValueId ?? null;
+    const ownImages = parseImages(v.images).map(formatImageUrl);
+    // admin/POS jaisi hi priority: variant ki apni image pehle, phir colour ki
+    const images =
+      ownImages.length > 0
+        ? ownImages
+        : colourId
+          ? (colourMap.get(colourId) ?? [])
+          : [];
+
     return {
       id: v.id,
       sku: v.sku,
       price: Number(v.price),
-      mrp: variantMrp, 
+      mrp: variantMrp,
       discountPercent: variantDiscountPercent,
       stock: v.stock,
+      images, // khaali ho to frontend product.images dikhaye
+      colorName: colourAv?.attributeValue.value ?? null,
       attributes: v.attributeValues.map((vav) => ({
         attributeName: vav.attributeValue.attribute.name,
         value: vav.attributeValue.value,
