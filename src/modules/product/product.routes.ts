@@ -92,4 +92,12 @@ router.patch(
   productController.setVariantStatus,
 );
 
+router.put(
+  "/:id/colour-images",
+  verifyToken,
+  checkPermission("product:update"),
+  upload.array("images", 5),
+  productController.upsertColourImages,
+);
+
 export default router;

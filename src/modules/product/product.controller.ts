@@ -1,5 +1,34 @@
 import { Request, Response } from "express";
 import * as productService from "./product.service.js";
+import fs from "fs/promises";
+import { compressToWebp, removeUploadedFiles } from "../../utils/compressImage.js";
+
+export async function upsertColourImages(req: Request, res: Response) {
+  let images: string[] = [];
+  try {
+    const productId = req.params.id as string;
+    const { attributeValueId } = req.body;
+    const files = (req.files as Express.Multer.File[]) || [];
+
+    if (!attributeValueId || files.length === 0) {
+      await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
+      return res
+        .status(400)
+        .json({ message: "attributeValueId and at least one image are required" });
+    }
+
+    images = await Promise.all(files.map(compressToWebp));
+    const data = await productService.upsertColourImagesService(
+      productId,
+      attributeValueId,
+      images,
+    );
+    return res.status(200).json({ message: "Colour images saved", data });
+  } catch (error: any) {
+    await removeUploadedFiles(images); // fail hua to nayi files bhi saaf
+    return res.status(400).json({ message: error.message });
+  }
+}
 
 // ==================== PRODUCT CONTROLLERS ====================
 

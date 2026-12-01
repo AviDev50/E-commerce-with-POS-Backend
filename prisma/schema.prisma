@@ -223,14 +223,15 @@ model Product {
   category          Category? @relation(fields: [categoryId], references: [id])
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
-  hsnCode           String? @db.VarChar(8)
+  hsnCode           String?   @db.VarChar(8)
 
   variants         ProductVariant[]
   orderItems       OrderItem[]
   reviews          Review[]
   cartItems        CartItem[]
   wishlistItems    WishlistItem[]
-  exchangeRequests ReturnRequest[]  @relation("ExchangeProduct")
+  exchangeRequests ReturnRequest[]     @relation("ExchangeProduct")
+  colorImages      ProductColorImage[]
 
   @@map("products")
 }
@@ -417,8 +418,8 @@ model StoreSettings {
   updatedAt        DateTime @updatedAt
   returnWindowDays Int      @default(7)
   legalName        String?
-  gstin            String? @db.VarChar(15)
-  invoicePrefix    String  @default("INV") @db.VarChar(3)
+  gstin            String?  @db.VarChar(15)
+  invoicePrefix    String   @default("INV") @db.VarChar(3)
 
   @@map("store_settings")
 }
@@ -461,6 +462,7 @@ model AttributeValue {
   value       String // e.g. "Red", "M"
 
   variantLinks VariantAttributeValue[]
+  colorImages  ProductColorImage[]
 
   @@unique([attributeId, value])
   @@map("attribute_values")
@@ -741,7 +743,7 @@ enum PosPageType {
 model PosPage {
   id        String      @id @default(uuid())
   type      PosPageType @unique
-  title     String      
+  title     String
   content   String      @db.Text
   updatedAt DateTime    @updatedAt
 
@@ -749,13 +751,13 @@ model PosPage {
 }
 
 model OtpCode {
-  id         String   @id @default(uuid())
-  phone      String
-  codeHash   String
-  expiresAt  DateTime
-  attempts   Int      @default(0)
-  consumed   Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  id        String   @id @default(uuid())
+  phone     String
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  consumed  Boolean  @default(false)
+  createdAt DateTime @default(now())
 
   @@index([phone, createdAt])
   @@map("otp_codes")
@@ -766,7 +768,7 @@ model PendingCheckout {
   customerId     String
   addressId      String
   couponCode     String?
-  items          Json           // [{ productId, variantId?, quantity }]
+  items          Json // [{ productId, variantId?, quantity }]
   cartItemIds    Json?
   expectedTotal  Decimal        @db.Decimal(10, 2)
   gatewayOrderId String         @unique
@@ -799,4 +801,18 @@ model InvoiceCounter {
   lastNumber    Int    @default(0)
 
   @@map("invoice_counters")
+}
+
+model ProductColorImage {
+  id               String         @id @default(uuid())
+  productId        String
+  product          Product        @relation(fields: [productId], references: [id])
+  attributeValueId String
+  attributeValue   AttributeValue @relation(fields: [attributeValueId], references: [id])
+  images           String         @db.Text // JSON array of "/uploads/xyz.webp"
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([productId, attributeValueId])
+  @@map("product_color_images")
 }
