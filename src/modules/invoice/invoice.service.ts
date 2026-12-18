@@ -55,7 +55,7 @@ export interface InvoiceSnapshot {
     tax: number;
     discount: number;
     total: number;
-    exchangeCredit: number | null; // sirf exchange order: purane item ki value
+    exchangeCredit: number | null; // only exchange order: value of old item
   };
 }
 
@@ -78,7 +78,7 @@ export function canDownloadInvoice(
 ): boolean {
   if (order.channel !== OrderChannel.ONLINE) return false;
 
-  // deliveredAt return/refund ke baad bhi rehta hai, isliye invoice band nahi hota
+  // deliveredAt remains set even after a return/refund, so the invoice doesn't close.
   const delivered =
     !!order.deliveredAt || order.status === OrderStatus.COMPLETED;
   if (viewer.isCustomer) return delivered;

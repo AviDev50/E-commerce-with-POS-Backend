@@ -1,5 +1,6 @@
 import prisma from "../../config/db.js";
 import { formatImageUrl } from "../../utils/formatImageUrl.js";
+import { SELLABLE } from "../websiteProduct/websiteProduct.service.js";
 
 function parseImages(images: any): string[] {
   if (Array.isArray(images)) return images;
@@ -27,8 +28,9 @@ export async function getSearchSuggestionsService(
 
   // Halka product query — variants/reviews join nahi, sirf jo dropdown mein chahiye
   const products = await prisma.product.findMany({
-    where: {
+     where: {
       isActive: true,
+      AND: [SELLABLE],
       name: { contains: searchTerm },
     },
     select: {

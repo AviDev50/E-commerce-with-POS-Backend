@@ -213,18 +213,22 @@ async function restoreStock(
     productId: string;
     variantId: string | null;
     quantity: number;
+    returnedQty?: number; // return/exchange se jo units pehle hi wapas aa chuke
   }[],
 ) {
   for (const item of orderItems) {
+    const qty = item.quantity - (item.returnedQty ?? 0);
+    if (qty <= 0) continue;
+
     if (item.variantId) {
       await tx.productVariant.update({
         where: { id: item.variantId },
-        data: { stock: { increment: item.quantity } },
+        data: { stock: { increment: qty } },
       });
     } else {
       await tx.product.update({
         where: { id: item.productId },
-        data: { stock: { increment: item.quantity } },
+        data: { stock: { increment: qty } },
       });
     }
   }
@@ -758,11 +762,30 @@ export async function updateOrderStatusService(id: string, status: string) {
   }
   const nextStatus = status as OrderStatus;
 
-  const order = await prisma.order.findUnique({ where: { id } });
+  const order = await prisma.order.findUnique({
+    where: { id },
+    include: { orderItems: true, payments: true },
+  });
   if (!order) return fail("Order not found", 404);
 
   if (!STATUS_TRANSITIONS[order.status].includes(nextStatus)) {
     return fail(`Cannot change status from ${order.status} to ${nextStatus}`);
+  }
+
+  if (nextStatus === "CANCELLED") {
+    if (order.isExchange) {
+      return fail("Exchange orders cannot be cancelled directly");
+    }
+    // wallet case abhi defer: wallet credit ka flow Refund mein hai
+    const walletPaid = order.payments.some(
+      (p) =>
+        p.method === PaymentMethod.WALLET && p.status === PaymentStatus.PAID,
+    );
+    if (walletPaid) {
+      return fail(
+        "This order was paid from the wallet — use Refund so the customer's wallet is credited",
+      );
+    }
   }
 
   return prisma.$transaction(async (tx) => {
@@ -788,11 +811,20 @@ export async function updateOrderStatusService(id: string, status: string) {
       });
     }
 
+    // admin cancel: stock wapas, unpaid payments FAILED
+    if (nextStatus === "CANCELLED") {
+      await restoreStock(tx, order.orderItems);
+      await tx.payment.updateMany({
+        where: { orderId: id, status: { not: PaymentStatus.PAID } },
+        data: { status: PaymentStatus.FAILED },
+      });
+    }
+
     if (
       order.channel === "ONLINE" &&
       (nextStatus === "PROCESSING" || nextStatus === "COMPLETED")
     ) {
-      await createInvoiceTx(tx, id); // pehle se bana ho to wahi rahega
+      await createInvoiceTx(tx, id);
     }
 
     return tx.order.findUniqueOrThrow({ where: { id } });
@@ -814,9 +846,9 @@ export async function refundOrderService(
     if (!order) {
       throw new Error("Order not found");
     }
-    if (order.status === "REFUNDED") {
-      throw new Error("Order is already refunded");
-    }
+     if (order.status === "REFUNDED") throw new Error("Order is already refunded");
+    if (order.status === "CANCELLED")
+      throw new Error("Cancelled order cannot be refunded"); // cancel par stock pehle hi wapas aa chuka hai
 
     if (order.isExchange) fail("Exchange orders cannot be refunded directly");
 
