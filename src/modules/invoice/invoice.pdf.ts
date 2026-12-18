@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import type { InvoiceDocument } from "./invoice.service.js";
 
 const require = createRequire(import.meta.url);
-// ₹ symbol ke liye Unicode font (npm: dejavu-fonts-ttf)
+// ₹ for symbol Unicode font (npm: dejavu-fonts-ttf)
 const FONT = require.resolve("dejavu-fonts-ttf/ttf/DejaVuSans.ttf");
 const FONT_BOLD = require.resolve("dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf");
 
@@ -32,7 +32,7 @@ function formatDate(value: string | Date) {
   }).format(new Date(value));
 }
 
-// Tax naam+rate ke hisaab se group; paise ka rounding farak aakhri line mein adjust
+// Group taxes by name and rate; adjust any paise rounding difference in the last line.
 function summariseTaxes(doc: InvoiceDocument) {
   const map = new Map<string, { label: string; amount: number }>();
   for (const item of doc.snapshot.items) {

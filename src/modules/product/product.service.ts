@@ -102,9 +102,50 @@ function withFullImageUrls<T extends { images: string | null }>(product: T) {
   return { ...product, images: formatImageUrls(imagesArray) };
 }
 
+// ==================== STOCK HELPERS ====================
+// Rule: variants hain (inactive bhi) → stock variants mein, warna Product.stock.
+// resolveOrderItems / deductStock / cart bhi yahi rule follow karte hain.
+
+function assertValidStock(n: number | undefined, label = "stock") {
+  if (n === undefined) return;
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`${label} must be a non-negative integer`);
+  }
+}
+
+// productId → active variants ke stock ka sum. Map mein key hona = product ke variants hain.
+async function variantStockSummary(productIds: string[]) {
+  const map = new Map<string, number>();
+  if (productIds.length === 0) return map;
+
+  const rows = await prisma.productVariant.groupBy({
+    by: ["productId", "isActive"],
+    where: { productId: { in: productIds } },
+    _sum: { stock: true },
+  });
+
+  for (const r of rows) {
+    map.set(
+      r.productId,
+      (map.get(r.productId) ?? 0) + (r.isActive ? (r._sum.stock ?? 0) : 0),
+    );
+  }
+  return map;
+}
+
+function resolveStock(
+  p: { id: string; stock: number },
+  summary: Map<string, number>,
+) {
+  const hasVariants = summary.has(p.id);
+  return { hasVariants, stock: hasVariants ? summary.get(p.id)! : p.stock };
+}
+
 // ==================== PRODUCT SERVICES ====================
 
 export async function createProductService(data: CreateProductInput) {
+  assertValidStock(data.stock);
+
   const slug = generateSlug(data.slug || data.name);
 
   const existingSku = await prisma.product.findUnique({
@@ -133,7 +174,7 @@ export async function createProductService(data: CreateProductInput) {
       stock: data.stock ?? 0,
       lowStockThreshold: data.lowStockThreshold ?? 5,
       images: JSON.stringify(data.images ?? []),
-      isReturnable: data.isReturnable, // explicit diya to wahi, warna null (= category-default resolve hoga read-time pe)
+      isReturnable: data.isReturnable,
       returnPolicyText: data.returnPolicyText,
     },
   });
@@ -171,15 +212,21 @@ export async function getAllProductsService(query: ProductListQuery) {
     prisma.product.count({ where }),
   ]);
 
+   const summary = await variantStockSummary(products.map((p) => p.id));
+
   return {
-    products: products.map((p) => ({
-      ...withFullImageUrls(p),
-      // Resolution: product-level explicit setting > category default > true (fallback)
-      // getProductByIdService jaisa hi logic — listing pe bhi badge dikhane ke liye
-      isReturnable: p.isReturnable ?? p.category?.isReturnable ?? true,
-      returnPolicyText:
-        p.returnPolicyText ?? p.category?.returnPolicyText ?? null,
-    })),
+    products: products.map((p) => {
+      const { hasVariants, stock } = resolveStock(p, summary);
+      return {
+        ...withFullImageUrls(p),
+        hasVariants,
+        stock, // effective: variants ka active sum ya product ka apna
+        isLowStock: stock <= p.lowStockThreshold,
+        isReturnable: p.isReturnable ?? p.category?.isReturnable ?? true,
+        returnPolicyText:
+          p.returnPolicyText ?? p.category?.returnPolicyText ?? null,
+      };
+    }),
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
 }
@@ -217,10 +264,13 @@ export async function getProductByIdService(
   const resolvedReturnPolicyText =
     product.returnPolicyText ?? product.category?.returnPolicyText ?? null;
 
-const colourMap = await colourImageMap(id);
+ const colourMap = await colourImageMap(id);
+  const stockInfo = resolveStock(product, await variantStockSummary([id]));
 
   return {
     ...formatted,
+    hasVariants: stockInfo.hasVariants,
+    stock: stockInfo.stock,
     isReturnable: resolvedIsReturnable,
     returnPolicyText: resolvedReturnPolicyText, // raw product.isReturnable (jo null bhi ho sakta hai) ko yahan overwrite kar rahe hain resolved value se
     category: product.category
@@ -254,6 +304,20 @@ export async function updateProductService(
   const existing = await prisma.product.findUnique({ where: { id } });
   if (!existing) {
     throw new Error("Product not found");
+  }
+
+    if (data.stock !== undefined) {
+    assertValidStock(data.stock);
+    const variantCount = await prisma.productVariant.count({
+      where: { productId: id },
+    });
+    // variants hain to Product.stock sirf unchanged ya 0 (legacy reconcile) ho sakta hai.
+    // Admin form unchanged value bhej deta hai, isliye usse reject nahi karte.
+    if (variantCount > 0 && data.stock !== 0 && data.stock !== existing.stock) {
+      throw new Error(
+        "This product has variants — update stock on the variants, not the product",
+      );
+    }
   }
 
   if (data.sku && data.sku !== existing.sku) {
@@ -310,9 +374,16 @@ export async function createVariantService(
   productId: string,
   data: CreateVariantInput,
 ) {
+  assertValidStock(data.stock);
+
   const product = await prisma.product.findUnique({ where: { id: productId } });
   if (!product) {
     throw new Error("Product not found");
+  }
+  if (product.stock > 0) {
+    throw new Error(
+      "Set product stock to 0 before adding variants — stock is tracked on variants",
+    );
   }
 
   const existingSku = await prisma.productVariant.findUnique({
@@ -413,6 +484,8 @@ export async function updateVariantService(
   variantId: string,
   data: UpdateVariantInput,
 ) {
+  assertValidStock(data.stock);
+
   const existing = await prisma.productVariant.findUnique({
     where: { id: variantId },
   });
@@ -437,12 +510,16 @@ export async function updateVariantService(
     },
   });
   if (data.images) {
-  await removeUploadedFiles(safeParseImages(existing.images, `variant ${variantId}`));
-}
+    await removeUploadedFiles(
+      safeParseImages(existing.images, `variant ${variantId}`),
+    );
+  }
 
   return {
     ...variant,
-    images: formatImageUrls(safeParseImages(variant.images, `variant ${variantId}`)),
+    images: formatImageUrls(
+      safeParseImages(variant.images, `variant ${variantId}`),
+    ),
   };
 }
 
@@ -458,16 +535,22 @@ export async function generateVariantsService(
   productId: string,
   data: GenerateVariantsInput,
 ) {
+  assertValidStock(data.baseStock, "baseStock");
+
   const product = await prisma.product.findUnique({ where: { id: productId } });
   if (!product) {
     throw new Error("Product not found");
+  }
+  if (product.stock > 0) {
+    throw new Error(
+      "Set product stock to 0 before adding variants — stock is tracked on variants",
+    );
   }
 
   if (!data.attributeGroups || data.attributeGroups.length === 0) {
     throw new Error("At least one attribute group is required");
   }
 
-  // Har attribute group ke liye find-or-create attribute values, IDs collect karo
   const resolvedGroups: {
     attributeId: string;
     label: string;
@@ -504,7 +587,6 @@ export async function generateVariantsService(
     resolvedGroups.push(groupItems);
   }
 
-  // Saare combinations nikalo (Cartesian product)
   const combinations = cartesianProduct(resolvedGroups);
 
   const createdVariants = [];
@@ -520,7 +602,7 @@ export async function generateVariantsService(
       where: { sku },
     });
     if (existingSku) {
-      continue; // pehle se bana hua combination skip karo, duplicate error na aaye
+      continue;
     }
 
     const variant = await prisma.productVariant.create({
@@ -634,7 +716,9 @@ export async function getProductsForPosService(query: PosProductSearchQuery) {
   }
 
   const withStockInfo = products.map((p) => {
-    const hasVariants = p.variants.length > 0; // _count inactive bhi gin leta hai, isliye variants.length
+    // _count inactive bhi gintа hai — resolveOrderItems ka same rule, isse POS aur order create ek jaisa behave karenge
+    const hasVariants = p._count.variants > 0;
+    const activeStock = p.variants.reduce((s, v) => s + v.stock, 0);
     const inStock = hasVariants
       ? p.variants.some((v) => v.stock > 0)
       : p.stock > 0;
@@ -646,10 +730,11 @@ export async function getProductsForPosService(query: PosProductSearchQuery) {
       name: p.name,
       sku: p.sku,
       price: Number(p.price),
-      stock: p.stock,
+      stock: hasVariants ? activeStock : p.stock,
       image: imgs.length > 0 ? formatImageUrl(imgs[0]) : null,
       hasVariants,
       inStock,
+      // variants: ... same as before
       variants: p.variants.map((v) => {
         const vImgs = safeParseImages(v.images, `variant ${v.id}`);
         const colourId = v.attributeValues.find((x) =>

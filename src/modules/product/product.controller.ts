@@ -79,7 +79,7 @@ export async function createProduct(req: Request, res: Response) {
 
 export async function getAllProducts(req: Request, res: Response) {
   try {
-    const { page, limit, categoryId, search, includeInactive } = req.query;
+    const { page, limit, categoryId, search} = req.query;
 
     // const canSeeInactive =
     //   includeInactive === "true" &&
@@ -91,7 +91,7 @@ export async function getAllProducts(req: Request, res: Response) {
       limit: limit ? Number(limit) : undefined,
       categoryId: categoryId as string | undefined,
       search: search as string | undefined,
-      includeInactive: Boolean(includeInactive),
+      includeInactive: canSeeInactive(req),
     });
 
     return res

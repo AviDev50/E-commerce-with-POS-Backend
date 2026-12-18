@@ -1,7 +1,6 @@
 import { Request, Response } from "express";
 import * as invoiceService from "./invoice.service.js";
 import { renderInvoicePdf } from "./invoice.pdf.js";
-// import { hasPermission } from "../../middlewares/permission.middleware.js";
 import { getParam } from "../../utils/getParam.js";
 
 export async function downloadInvoice(req: Request, res: Response) {
@@ -20,7 +19,7 @@ if (req.user) {
       getParam(req.params.id),
       req.customer?.id,
     );
-    const buffer = await renderInvoicePdf(data); // poora banne ke baad bhejo, adhoori file nahi jayegi
+    const buffer = await renderInvoicePdf(data);
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${data.invoiceNumber}.pdf"`);

@@ -97,20 +97,28 @@ export async function getDashboardSummary(query: DashboardSummaryQuery) {
       _sum: { total: true },
     }),
 
+      // sirf bina-variant products — variants wale products ka stock variants mein hai (neeche wali query)
     prisma.$queryRaw<LowStockProductRow[]>(Prisma.sql`
-      SELECT id, name, sku, stock, lowStockThreshold, images
-      FROM products
-      WHERE isActive = true AND stock <= lowStockThreshold
-      ORDER BY stock ASC
+      SELECT p.id, p.name, p.sku, p.stock, p.lowStockThreshold, p.images
+      FROM products p
+      WHERE p.isActive = true
+        AND p.stock <= p.lowStockThreshold
+        AND NOT EXISTS (
+          SELECT 1 FROM product_variants v WHERE v.productId = p.id
+        )
+      ORDER BY p.stock ASC
       LIMIT 20
     `),
 
+    // sirf ACTIVE variants
     prisma.$queryRaw<LowStockVariantRow[]>(Prisma.sql`
       SELECT pv.id as variantId, pv.name as variantName, pv.sku, pv.stock,
              p.id as productId, p.name as productName, p.lowStockThreshold, pv.images
       FROM product_variants pv
       JOIN products p ON pv.productId = p.id
-      WHERE p.isActive = true AND pv.stock <= p.lowStockThreshold
+      WHERE p.isActive = true
+        AND pv.isActive = true
+        AND pv.stock <= p.lowStockThreshold
       ORDER BY pv.stock ASC
       LIMIT 20
     `),
