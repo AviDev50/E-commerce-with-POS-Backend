@@ -31,6 +31,24 @@ export async function upsertColourImages(req: Request, res: Response) {
 }
 
 // ==================== PRODUCT CONTROLLERS ====================
+//helper for create product
+function validateProductBody(b: any): string | null {
+  const has = (v: any) => v !== undefined && v !== "";
+
+  if (!String(b.name ?? "").trim() || !String(b.sku ?? "").trim())
+    return "name and sku are required";
+  if (!has(b.price) || !Number.isFinite(Number(b.price)) || Number(b.price) <= 0)
+    return "price must be a positive number";
+  if (has(b.mrp) && (!Number.isFinite(Number(b.mrp)) || Number(b.mrp) <= 0))
+    return "mrp must be a positive number";
+  if (has(b.costPrice) && (!Number.isFinite(Number(b.costPrice)) || Number(b.costPrice) < 0))
+    return "costPrice must be a non-negative number";
+  for (const k of ["stock", "lowStockThreshold"]) {
+    if (has(b[k]) && (!Number.isInteger(Number(b[k])) || Number(b[k]) < 0))
+      return `${k} must be a non-negative integer`;
+  }
+  return null;
+}
 
 export async function createProduct(req: Request, res: Response) {
   const files = (req.files as Express.Multer.File[]) || [];
@@ -41,11 +59,10 @@ export async function createProduct(req: Request, res: Response) {
       categoryId, stock, lowStockThreshold, isReturnable, returnPolicyText,
     } = req.body;
 
-    if (!name || !sku || !price) {
+    const validationError = validateProductBody(req.body);
+    if (validationError) {
       await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
-      return res
-        .status(400)
-        .json({ message: "name, sku, and price are required" });
+      return res.status(400).json({ message: validationError });
     }
 
     images = await Promise.all(files.map(compressToWebp));
