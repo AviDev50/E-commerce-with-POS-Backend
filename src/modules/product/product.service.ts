@@ -18,6 +18,8 @@ interface CreateProductInput {
   images: string[];
   isReturnable?: boolean; // admin explicit set kare to override, warna undefined = category-default
   returnPolicyText?: string;
+   variants?: CreateVariantInput[]; // manual variants
+  generate?: GenerateVariantsInput; // auto-generate
 }
 
 interface UpdateProductInput {
@@ -143,43 +145,276 @@ function resolveStock(
 
 // ==================== PRODUCT SERVICES ====================
 
-export async function createProductService(data: CreateProductInput) {
+// export async function createProductService(data: CreateProductInput) {
+//   assertValidStock(data.stock);
+
+//   const slug = generateSlug(data.slug || data.name);
+
+//   const existingSku = await prisma.product.findUnique({
+//     where: { sku: data.sku },
+//   });
+//   if (existingSku) {
+//     throw new Error("A product with this SKU already exists");
+//   }
+
+//   const existingSlug = await prisma.product.findUnique({ where: { slug } });
+//   if (existingSlug) {
+//     throw new Error("A product with this slug already exists");
+//   }
+
+//   const product = await prisma.product.create({
+//     data: {
+//       name: data.name,
+//       slug,
+//       description: data.description,
+//       sku: data.sku,
+//       price: data.price,
+//       mrp: data.mrp,
+//       costPrice: data.costPrice,
+//       taxClassId: data.taxClassId,
+//       categoryId: data.categoryId,
+//       stock: data.stock ?? 0,
+//       lowStockThreshold: data.lowStockThreshold ?? 5,
+//       images: JSON.stringify(data.images ?? []),
+//       isReturnable: data.isReturnable,
+//       returnPolicyText: data.returnPolicyText,
+//     },
+//   });
+
+//   return withFullImageUrls(product);
+// }
+
+
+// ==================== TX-AWARE HELPERS ====================
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+async function resolveAttributeValueId(
+  db: Db,
+  attributeId: string,
+  value: string,
+) {
+  const attribute = await db.attribute.findUnique({ where: { id: attributeId } });
+  if (!attribute) throw new Error(`Attribute not found: ${attributeId}`);
+
+  let av = await db.attributeValue.findFirst({
+    where: { attributeId, value: { equals: value } },
+  });
+  if (!av) {
+    av = await db.attributeValue.create({ data: { attributeId, value } });
+  }
+  return av.id;
+}
+
+async function createVariantCore(
+  db: Db,
+  product: { id: string; stock: number },
+  data: CreateVariantInput,
+) {
   assertValidStock(data.stock);
 
-  const slug = generateSlug(data.slug || data.name);
+  if (product.stock > 0) {
+    throw new Error(
+      "Set product stock to 0 before adding variants — stock is tracked on variants",
+    );
+  }
 
-  const existingSku = await prisma.product.findUnique({
+  const existingSku = await db.productVariant.findUnique({
     where: { sku: data.sku },
   });
-  if (existingSku) {
-    throw new Error("A product with this SKU already exists");
+  if (existingSku) throw new Error(`A variant with SKU "${data.sku}" already exists`);
+
+  const attributeValueIds: string[] = [];
+  for (const attr of data.attributes) {
+    attributeValueIds.push(
+      await resolveAttributeValueId(db, attr.attributeId, attr.value),
+    );
   }
 
-  const existingSlug = await prisma.product.findUnique({ where: { slug } });
-  if (existingSlug) {
-    throw new Error("A product with this slug already exists");
-  }
-
-  const product = await prisma.product.create({
+  const variant = await db.productVariant.create({
     data: {
+      productId: product.id,
       name: data.name,
-      slug,
-      description: data.description,
       sku: data.sku,
       price: data.price,
       mrp: data.mrp,
-      costPrice: data.costPrice,
-      taxClassId: data.taxClassId,
-      categoryId: data.categoryId,
       stock: data.stock ?? 0,
-      lowStockThreshold: data.lowStockThreshold ?? 5,
-      images: JSON.stringify(data.images ?? []),
-      isReturnable: data.isReturnable,
-      returnPolicyText: data.returnPolicyText,
+      images: JSON.stringify([]),
+      attributeValues: {
+        create: attributeValueIds.map((attributeValueId) => ({ attributeValueId })),
+      },
+    },
+    include: {
+      attributeValues: {
+        include: { attributeValue: { include: { attribute: true } } },
+      },
     },
   });
 
+  return { ...variant, images: formatImageUrls([]) };
+}
+
+async function generateVariantsCore(
+  db: Db,
+  product: { id: string; sku: string; stock: number },
+  data: GenerateVariantsInput,
+) {
+  assertValidStock(data.baseStock, "baseStock");
+
+  if (product.stock > 0) {
+    throw new Error(
+      "Set product stock to 0 before adding variants — stock is tracked on variants",
+    );
+  }
+  if (!data.attributeGroups || data.attributeGroups.length === 0) {
+    throw new Error("At least one attribute group is required");
+  }
+
+  const resolvedGroups: { attributeId: string; label: string; valueId: string }[][] = [];
+
+  for (const group of data.attributeGroups) {
+    const items = [];
+    for (const val of group.values) {
+      const valueId = await resolveAttributeValueId(db, group.attributeId, val);
+      items.push({ attributeId: group.attributeId, label: val, valueId });
+    }
+    resolvedGroups.push(items);
+  }
+
+  const created = [];
+  for (const combo of cartesianProduct(resolvedGroups)) {
+    const name = combo.map((c) => c.label).join(" - ");
+    const skuSuffix = combo
+      .map((c) => c.label.toUpperCase().replace(/\s+/g, ""))
+      .join("-");
+    const sku = `${product.sku}-${skuSuffix}`;
+
+    const exists = await db.productVariant.findUnique({ where: { sku } });
+    if (exists) continue;
+
+    const variant = await db.productVariant.create({
+      data: {
+        productId: product.id,
+        name,
+        sku,
+        price: data.basePrice,
+        mrp: data.baseMrp,
+        stock: data.baseStock ?? 0,
+        images: JSON.stringify([]),
+        attributeValues: {
+          create: combo.map((c) => ({ attributeValueId: c.valueId })),
+        },
+      },
+      include: {
+        attributeValues: {
+          include: { attributeValue: { include: { attribute: true } } },
+        },
+      },
+    });
+    created.push({ ...variant, images: formatImageUrls([]) });
+  }
+  return created;
+}
+
+// ==================== PRODUCT SERVICE ====================
+
+interface CreateProductInput {
+  name: string;
+  slug?: string;
+  description?: string;
+  sku: string;
+  price: number;
+  mrp?: number;
+  costPrice?: number;
+  taxClassId?: string;
+  categoryId?: string;
+  stock?: number;
+  lowStockThreshold?: number;
+  images: string[];
+  isReturnable?: boolean;
+  returnPolicyText?: string;
+  variants?: CreateVariantInput[];     // manual variants
+  generate?: GenerateVariantsInput;    // ya auto-generate
+}
+
+export async function createProductService(data: CreateProductInput) {
+  assertValidStock(data.stock);
+
+  const hasVariants = (data.variants?.length ?? 0) > 0 || !!data.generate;
+
+  // RULE: product create hone SE PEHLE reject — DB touch hi nahi hoga
+  if (hasVariants && (data.stock ?? 0) > 0) {
+    throw new Error(
+      "This product has variants — set product stock to 0 and enter stock on the variants",
+    );
+  }
+
+  const slug = generateSlug(data.slug || data.name);
+
+  const [existingSku, existingSlug] = await Promise.all([
+    prisma.product.findUnique({ where: { sku: data.sku } }),
+    prisma.product.findUnique({ where: { slug } }),
+  ]);
+  if (existingSku) throw new Error("A product with this SKU already exists");
+  if (existingSlug) throw new Error("A product with this slug already exists");
+
+  const product = await prisma.$transaction(
+    async (tx) => {
+      const created = await tx.product.create({
+        data: {
+          name: data.name,
+          slug,
+          description: data.description,
+          sku: data.sku,
+          price: data.price,
+          mrp: data.mrp,
+          costPrice: data.costPrice,
+          taxClassId: data.taxClassId,
+          categoryId: data.categoryId,
+          stock: data.stock ?? 0,
+          lowStockThreshold: data.lowStockThreshold ?? 5,
+          images: JSON.stringify(data.images ?? []),
+          isReturnable: data.isReturnable,
+          returnPolicyText: data.returnPolicyText,
+        },
+      });
+
+      // koi bhi variant fail hua to poora tx rollback → product bhi nahi banega
+      for (const v of data.variants ?? []) {
+        await createVariantCore(tx, created, v);
+      }
+      if (data.generate) {
+        await generateVariantsCore(tx, created, data.generate);
+      }
+
+      return created;
+    },
+    { timeout: 20_000 }, // default 5s hai; bahut saare variants pe kam padega
+  );
+
   return withFullImageUrls(product);
+}
+
+// ==================== STANDALONE VARIANT SERVICES (wrappers) ====================
+
+export async function createVariantService(
+  productId: string,
+  data: CreateVariantInput,
+) {
+  const product = await prisma.product.findUnique({ where: { id: productId } });
+  if (!product) throw new Error("Product not found");
+  return prisma.$transaction((tx) => createVariantCore(tx, product, data));
+}
+
+export async function generateVariantsService(
+  productId: string,
+  data: GenerateVariantsInput,
+) {
+  const product = await prisma.product.findUnique({ where: { id: productId } });
+  if (!product) throw new Error("Product not found");
+  return prisma.$transaction((tx) => generateVariantsCore(tx, product, data), {
+    timeout: 20_000,
+  });
 }
 
 export async function getAllProductsService(query: ProductListQuery) {
@@ -370,79 +605,79 @@ export async function deleteProductService(id: string) {
 
 // ==================== VARIANT SERVICES ====================
 
-export async function createVariantService(
-  productId: string,
-  data: CreateVariantInput,
-) {
-  assertValidStock(data.stock);
+// export async function createVariantService(
+//   productId: string,
+//   data: CreateVariantInput,
+// ) {
+//   assertValidStock(data.stock);
 
-  const product = await prisma.product.findUnique({ where: { id: productId } });
-  if (!product) {
-    throw new Error("Product not found");
-  }
-  if (product.stock > 0) {
-    throw new Error(
-      "Set product stock to 0 before adding variants — stock is tracked on variants",
-    );
-  }
+//   const product = await prisma.product.findUnique({ where: { id: productId } });
+//   if (!product) {
+//     throw new Error("Product not found");
+//   }
+//   if (product.stock > 0) {
+//     throw new Error(
+//       "Set product stock to 0 before adding variants — stock is tracked on variants",
+//     );
+//   }
 
-  const existingSku = await prisma.productVariant.findUnique({
-    where: { sku: data.sku },
-  });
-  if (existingSku) {
-    throw new Error("A variant with this SKU already exists");
-  }
+//   const existingSku = await prisma.productVariant.findUnique({
+//     where: { sku: data.sku },
+//   });
+//   if (existingSku) {
+//     throw new Error("A variant with this SKU already exists");
+//   }
 
-  const attributeValueIds: string[] = [];
+//   const attributeValueIds: string[] = [];
 
-  for (const attr of data.attributes) {
-    const attribute = await prisma.attribute.findUnique({
-      where: { id: attr.attributeId },
-    });
-    if (!attribute) {
-      throw new Error(`Attribute not found: ${attr.attributeId}`);
-    }
+//   for (const attr of data.attributes) {
+//     const attribute = await prisma.attribute.findUnique({
+//       where: { id: attr.attributeId },
+//     });
+//     if (!attribute) {
+//       throw new Error(`Attribute not found: ${attr.attributeId}`);
+//     }
 
-    let attributeValue = await prisma.attributeValue.findFirst({
-      where: { attributeId: attr.attributeId, value: { equals: attr.value } },
-    });
+//     let attributeValue = await prisma.attributeValue.findFirst({
+//       where: { attributeId: attr.attributeId, value: { equals: attr.value } },
+//     });
 
-    if (!attributeValue) {
-      attributeValue = await prisma.attributeValue.create({
-        data: { attributeId: attr.attributeId, value: attr.value },
-      });
-    }
+//     if (!attributeValue) {
+//       attributeValue = await prisma.attributeValue.create({
+//         data: { attributeId: attr.attributeId, value: attr.value },
+//       });
+//     }
 
-    attributeValueIds.push(attributeValue.id);
-  }
+//     attributeValueIds.push(attributeValue.id);
+//   }
 
-  const variant = await prisma.productVariant.create({
-    data: {
-      productId,
-      name: data.name,
-      sku: data.sku,
-      price: data.price,
-      mrp: data.mrp,
-      stock: data.stock ?? 0,
-      images: JSON.stringify([]),
-      attributeValues: {
-        create: attributeValueIds.map((attributeValueId) => ({
-          attributeValueId,
-        })),
-      },
-    },
-    include: {
-      attributeValues: {
-        include: { attributeValue: { include: { attribute: true } } },
-      },
-    },
-  });
+//   const variant = await prisma.productVariant.create({
+//     data: {
+//       productId,
+//       name: data.name,
+//       sku: data.sku,
+//       price: data.price,
+//       mrp: data.mrp,
+//       stock: data.stock ?? 0,
+//       images: JSON.stringify([]),
+//       attributeValues: {
+//         create: attributeValueIds.map((attributeValueId) => ({
+//           attributeValueId,
+//         })),
+//       },
+//     },
+//     include: {
+//       attributeValues: {
+//         include: { attributeValue: { include: { attribute: true } } },
+//       },
+//     },
+//   });
 
-  return {
-    ...variant,
-    images: formatImageUrls(JSON.parse(variant.images || "[]")),
-  };
-}
+//   return {
+//     ...variant,
+//     images: formatImageUrls(JSON.parse(variant.images || "[]")),
+//   };
+// }
 
 export async function getVariantsByProductService(
   productId: string,
@@ -531,108 +766,108 @@ function cartesianProduct<T>(arrays: T[][]): T[][] {
   );
 }
 
-export async function generateVariantsService(
-  productId: string,
-  data: GenerateVariantsInput,
-) {
-  assertValidStock(data.baseStock, "baseStock");
+// export async function generateVariantsService(
+//   productId: string,
+//   data: GenerateVariantsInput,
+// ) {
+//   assertValidStock(data.baseStock, "baseStock");
 
-  const product = await prisma.product.findUnique({ where: { id: productId } });
-  if (!product) {
-    throw new Error("Product not found");
-  }
-  if (product.stock > 0) {
-    throw new Error(
-      "Set product stock to 0 before adding variants — stock is tracked on variants",
-    );
-  }
+//   const product = await prisma.product.findUnique({ where: { id: productId } });
+//   if (!product) {
+//     throw new Error("Product not found");
+//   }
+//   if (product.stock > 0) {
+//     throw new Error(
+//       "Set product stock to 0 before adding variants — stock is tracked on variants",
+//     );
+//   }
 
-  if (!data.attributeGroups || data.attributeGroups.length === 0) {
-    throw new Error("At least one attribute group is required");
-  }
+//   if (!data.attributeGroups || data.attributeGroups.length === 0) {
+//     throw new Error("At least one attribute group is required");
+//   }
 
-  const resolvedGroups: {
-    attributeId: string;
-    label: string;
-    valueId: string;
-  }[][] = [];
+//   const resolvedGroups: {
+//     attributeId: string;
+//     label: string;
+//     valueId: string;
+//   }[][] = [];
 
-  for (const group of data.attributeGroups) {
-    const attribute = await prisma.attribute.findUnique({
-      where: { id: group.attributeId },
-    });
-    if (!attribute) {
-      throw new Error(`Attribute not found: ${group.attributeId}`);
-    }
+//   for (const group of data.attributeGroups) {
+//     const attribute = await prisma.attribute.findUnique({
+//       where: { id: group.attributeId },
+//     });
+//     if (!attribute) {
+//       throw new Error(`Attribute not found: ${group.attributeId}`);
+//     }
 
-    const groupItems = [];
-    for (const val of group.values) {
-      let attributeValue = await prisma.attributeValue.findFirst({
-        where: { attributeId: group.attributeId, value: { equals: val } },
-      });
+//     const groupItems = [];
+//     for (const val of group.values) {
+//       let attributeValue = await prisma.attributeValue.findFirst({
+//         where: { attributeId: group.attributeId, value: { equals: val } },
+//       });
 
-      if (!attributeValue) {
-        attributeValue = await prisma.attributeValue.create({
-          data: { attributeId: group.attributeId, value: val },
-        });
-      }
+//       if (!attributeValue) {
+//         attributeValue = await prisma.attributeValue.create({
+//           data: { attributeId: group.attributeId, value: val },
+//         });
+//       }
 
-      groupItems.push({
-        attributeId: group.attributeId,
-        label: val,
-        valueId: attributeValue.id,
-      });
-    }
+//       groupItems.push({
+//         attributeId: group.attributeId,
+//         label: val,
+//         valueId: attributeValue.id,
+//       });
+//     }
 
-    resolvedGroups.push(groupItems);
-  }
+//     resolvedGroups.push(groupItems);
+//   }
 
-  const combinations = cartesianProduct(resolvedGroups);
+//   const combinations = cartesianProduct(resolvedGroups);
 
-  const createdVariants = [];
+//   const createdVariants = [];
 
-  for (const combo of combinations) {
-    const variantName = combo.map((c) => c.label).join(" - ");
-    const skuSuffix = combo
-      .map((c) => c.label.toUpperCase().replace(/\s+/g, ""))
-      .join("-");
-    const sku = `${product.sku}-${skuSuffix}`;
+//   for (const combo of combinations) {
+//     const variantName = combo.map((c) => c.label).join(" - ");
+//     const skuSuffix = combo
+//       .map((c) => c.label.toUpperCase().replace(/\s+/g, ""))
+//       .join("-");
+//     const sku = `${product.sku}-${skuSuffix}`;
 
-    const existingSku = await prisma.productVariant.findUnique({
-      where: { sku },
-    });
-    if (existingSku) {
-      continue;
-    }
+//     const existingSku = await prisma.productVariant.findUnique({
+//       where: { sku },
+//     });
+//     if (existingSku) {
+//       continue;
+//     }
 
-    const variant = await prisma.productVariant.create({
-      data: {
-        productId,
-        name: variantName,
-        sku,
-        price: data.basePrice,
-        mrp: data.baseMrp,
-        stock: data.baseStock ?? 0,
-        images: JSON.stringify([]),
-        attributeValues: {
-          create: combo.map((c) => ({ attributeValueId: c.valueId })),
-        },
-      },
-      include: {
-        attributeValues: {
-          include: { attributeValue: { include: { attribute: true } } },
-        },
-      },
-    });
+//     const variant = await prisma.productVariant.create({
+//       data: {
+//         productId,
+//         name: variantName,
+//         sku,
+//         price: data.basePrice,
+//         mrp: data.baseMrp,
+//         stock: data.baseStock ?? 0,
+//         images: JSON.stringify([]),
+//         attributeValues: {
+//           create: combo.map((c) => ({ attributeValueId: c.valueId })),
+//         },
+//       },
+//       include: {
+//         attributeValues: {
+//           include: { attributeValue: { include: { attribute: true } } },
+//         },
+//       },
+//     });
 
-    createdVariants.push({
-      ...variant,
-      images: formatImageUrls(JSON.parse(variant.images || "[]")),
-    });
-  }
+//     createdVariants.push({
+//       ...variant,
+//       images: formatImageUrls(JSON.parse(variant.images || "[]")),
+//     });
+//   }
 
-  return createdVariants;
-}
+//   return createdVariants;
+// }
 
 // ==================== POS BILLING SEARCH ====================
 // Cashier/Admin dono POS Panel pe isse use karenge billing counter pe.
