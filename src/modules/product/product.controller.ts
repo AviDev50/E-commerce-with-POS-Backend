@@ -50,9 +50,56 @@ function validateProductBody(b: any): string | null {
   return null;
 }
 
+// export async function createProduct(req: Request, res: Response) {
+//   const files = (req.files as Express.Multer.File[]) || [];
+//   let images: string[] = [];
+//   try {
+//     const {
+//       name, slug, description, sku, price, mrp, costPrice, taxClassId,
+//       categoryId, stock, lowStockThreshold, isReturnable, returnPolicyText,
+//     } = req.body;
+
+//     const validationError = validateProductBody(req.body);
+//     if (validationError) {
+//       await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
+//       return res.status(400).json({ message: validationError });
+//     }
+
+//     images = await Promise.all(files.map(compressToWebp));
+
+//     const product = await productService.createProductService({
+//       name,
+//       slug,
+//       description,
+//       sku,
+//       price: Number(price),
+//       mrp: mrp ? Number(mrp) : undefined,
+//       costPrice: costPrice ? Number(costPrice) : undefined,
+//       taxClassId,
+//       categoryId,
+//       stock: stock ? Number(stock) : undefined,
+//       lowStockThreshold: lowStockThreshold ? Number(lowStockThreshold) : undefined,
+//       images,
+//       isReturnable:
+//         isReturnable !== undefined
+//           ? isReturnable === "true" || isReturnable === true
+//           : undefined,
+//       returnPolicyText,
+//     });
+
+//     return res.status(201).json({ message: "Product created", data: product });
+//   } catch (error: any) {
+//     await removeUploadedFiles(images);
+//     return res.status(400).json({ message: error.message });
+//   }
+// }
+
 export async function createProduct(req: Request, res: Response) {
   const files = (req.files as Express.Multer.File[]) || [];
   let images: string[] = [];
+  const cleanupRaw = () =>
+    Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
+
   try {
     const {
       name, slug, description, sku, price, mrp, costPrice, taxClassId,
@@ -61,22 +108,37 @@ export async function createProduct(req: Request, res: Response) {
 
     const validationError = validateProductBody(req.body);
     if (validationError) {
-      await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
+      await cleanupRaw();
       return res.status(400).json({ message: validationError });
+    }
+
+    // multipart mein variants JSON string ban ke aate hain
+    let variants, generate;
+    try {
+      variants = req.body.variants ? JSON.parse(req.body.variants) : undefined;
+      generate = req.body.generate ? JSON.parse(req.body.generate) : undefined;
+    } catch {
+      await cleanupRaw();
+      return res.status(400).json({ message: "variants/generate must be valid JSON" });
+    }
+
+    // variants ke saath stock rule yahin pe jaldi fail kar do (image compress se pehle)
+    const hasVariants = (variants?.length ?? 0) > 0 || !!generate;
+    if (hasVariants && Number(stock) > 0) {
+      await cleanupRaw();
+      return res.status(400).json({
+        message: "This product has variants — set product stock to 0 and enter stock on the variants",
+      });
     }
 
     images = await Promise.all(files.map(compressToWebp));
 
     const product = await productService.createProductService({
-      name,
-      slug,
-      description,
-      sku,
+      name, slug, description, sku,
       price: Number(price),
       mrp: mrp ? Number(mrp) : undefined,
       costPrice: costPrice ? Number(costPrice) : undefined,
-      taxClassId,
-      categoryId,
+      taxClassId, categoryId,
       stock: stock ? Number(stock) : undefined,
       lowStockThreshold: lowStockThreshold ? Number(lowStockThreshold) : undefined,
       images,
@@ -85,6 +147,18 @@ export async function createProduct(req: Request, res: Response) {
           ? isReturnable === "true" || isReturnable === true
           : undefined,
       returnPolicyText,
+      variants: variants?.map((v: any) => ({
+        ...v,
+        price: Number(v.price),
+        mrp: v.mrp ? Number(v.mrp) : undefined,
+        stock: v.stock ? Number(v.stock) : undefined,
+      })),
+      generate: generate && {
+        ...generate,
+        basePrice: Number(generate.basePrice),
+        baseMrp: generate.baseMrp ? Number(generate.baseMrp) : undefined,
+        baseStock: generate.baseStock ? Number(generate.baseStock) : undefined,
+      },
     });
 
     return res.status(201).json({ message: "Product created", data: product });
