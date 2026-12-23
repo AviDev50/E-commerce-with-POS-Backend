@@ -1,5 +1,5 @@
 import prisma from "../../config/db.js";
-import { formatImageUrl } from "../../utils/formatImageUrl.js";
+import { resolveItemImage } from "../../utils/resolveItemImage.js";
 
 interface AddToCartInput {
   productId: string;
@@ -15,18 +15,18 @@ async function getOrCreateCart(customerId: string) {
   return cart;
 }
 
-function parseImages(images: any): string[] {
-  if (Array.isArray(images)) return images;
-  if (typeof images === "string") {
-    try {
-      const parsed = JSON.parse(images);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
+// function parseImages(images: any): string[] {
+//   if (Array.isArray(images)) return images;
+//   if (typeof images === "string") {
+//     try {
+//       const parsed = JSON.parse(images);
+//       return Array.isArray(parsed) ? parsed : [];
+//     } catch {
+//       return [];
+//     }
+//   }
+//   return [];
+// }
 
 async function buildCartResponse(cartId: string) {
   const items = await prisma.cartItem.findMany({
@@ -43,9 +43,9 @@ async function buildCartResponse(cartId: string) {
           stock: true,
         },
       },
-      variant: {
-        select: { id: true, sku: true, price: true, stock: true },
-      },
+variant: {
+  select: { id: true, sku: true, price: true, stock: true, images: true, isActive: true },
+},
     },
     orderBy: { createdAt: "asc" },
   });
@@ -62,8 +62,9 @@ async function buildCartResponse(cartId: string) {
     const lineTotal = unitPrice * item.quantity;
     subtotal += lineTotal;
 
-    const rawImage = parseImages(item.product.images)[0];
-    const image = rawImage ? formatImageUrl(rawImage) : null;
+    // const rawImage = parseImages(item.product.images)[0];
+    // const image = rawImage ? formatImageUrl(rawImage) : null;
+    const image = resolveItemImage(item.variant?.images, item.product.images);
 
     return {
       id: item.id,
@@ -77,7 +78,7 @@ async function buildCartResponse(cartId: string) {
       unitPrice,
       lineTotal,
       availableStock,
-      isActive: item.product.isActive,
+      isActive: item.product.isActive && (item.variant?.isActive ?? true),
       inStockEnough: availableStock >= item.quantity,
     };
   });

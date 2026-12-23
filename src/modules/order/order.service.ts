@@ -13,7 +13,8 @@ import { resolveTaxBreakdown } from "../../utils/taxCalculator.js";
 import { generateOrderNumber } from "../../utils/orderNumberGenerator.js";
 import { computeCouponDiscount } from "../../utils/couponValidator.js";
 import { formatImageUrl } from "../../utils/formatImageUrl.js";
-import {
+import {resolveItemImage} from "../../utils/resolveItemImage.js"
+import { 
   DEFAULT_RETURN_WINDOW_DAYS,
   PENDING_RETURN_STATUSES,
 } from "../../utils/returnPolicy.js";
@@ -694,15 +695,16 @@ export async function getAllOrdersService(filters: { customerId?: string }) {
   return orders.map((order) => ({
     ...order,
     orderItems: order.orderItems.map((item) => {
-      const rawImages = item.variant?.images || item.product.images;
-      const parsed = JSON.parse(rawImages || "[]");
+      // const rawImages = item.variant?.images || item.product.images;
+      // const parsed = JSON.parse(rawImages || "[]");
       const { product, variant, ...cleanItem } = item;
 
       return {
         ...cleanItem,
         productName: product.name,
         variantName: variant?.name || null,
-        image: parsed[0] ? formatImageUrl(parsed[0]) : null,
+        // image: parsed[0] ? formatImageUrl(parsed[0]) : null,
+        image: resolveItemImage(variant?.images, product.images),
       };
     }),
   }));
@@ -733,15 +735,16 @@ export async function getOrderByIdService(id: string) {
   return {
     ...order,
     orderItems: order.orderItems.map((item) => {
-      const rawImages = item.variant?.images || item.product.images;
-      const parsed = JSON.parse(rawImages || "[]");
+      // const rawImages = item.variant?.images || item.product.images;
+      // const parsed = JSON.parse(rawImages || "[]");
       const { product, variant, ...cleanItem } = item;
 
       return {
         ...cleanItem,
         productName: product.name,
         variantName: variant?.name || null,
-        image: parsed[0] ? formatImageUrl(parsed[0]) : null,
+        // image: parsed[0] ? formatImageUrl(parsed[0]) : null,
+    image: resolveItemImage(variant?.images, product.images),
       };
     }),
   };
