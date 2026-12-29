@@ -3,8 +3,7 @@ dotenv.config();
 
 import express, { Request, Response } from "express";
 import cors from "cors";
-import path from "path";
-import { fileURLToPath } from "url";
+import { uploadDir } from "./middlewares/upload.middleware.js";
 
 import authRoutes from "./modules/auth/auth.routes.js";
 import attributeRoutes from "./modules/attribute/attribute.routes.js";
@@ -43,10 +42,6 @@ import payoutMethodsRoutes from "./modules/payoutMethods/payoutMethods.routes.js
 import posPageRoutes from "./modules/pos-page/pos-page.routes.js";
 import websiteShareRoutes, { sharePageRoutes } from "./modules/websiteShare/websiteShare.routes.js";
 
-// __dirname replacement for ESM
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const app = express();
 const PORT = process.env.PORT || 5000;
 
@@ -62,7 +57,7 @@ app.use(
 app.use(express.urlencoded({ extended: true }));
 
 // Static Files
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(uploadDir));
 
 // Health Check
 app.get("/health", (_req: Request, res: Response) => {
