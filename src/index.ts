@@ -55,7 +55,7 @@ app.use(cors());
 app.use(
   express.json({
     verify: (req: any, _res, buf) => {
-      req.rawBody = buf; // webhook controller isko use karega signature verify ke liye
+      req.rawBody = buf; // webhook controller , we use this for signature verify
     },
   }),
 );
@@ -113,7 +113,7 @@ app.use("/api/v1/pos/reports", reportsRoutes);
 app.use("/api/v1/pos/shifts", shiftRoutes);
 app.use("/api/v1/pos/held-orders", heldOrderRoutes);
 app.use("/api/v1/pos-pages", posPageRoutes);
-//public share pages (no auth) — link preview ke liye HTML
+//public share pages (no auth) — html for link preview
 app.use("/share", sharePageRoutes);
 
 // Start Server

@@ -15,7 +15,7 @@ export async function createReturnRequest(req: Request, res: Response) {
 } = req.body;
 
     const files = req.files as Express.Multer.File[] | undefined;
-    const images = files ? files.map((f) => f.filename) : undefined; // ab plain array, JSON.stringify nahi
+    const images = files ? files.map((f) => `/uploads/${f.filename}`) : undefined; // ab plain array, JSON.stringify nahi
 
 const data = await service.createReturnRequest(customerId, {
   orderItemId,

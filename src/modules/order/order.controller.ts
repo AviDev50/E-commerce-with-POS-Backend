@@ -196,10 +196,8 @@ export async function previewOnlineOrder(req: Request, res: Response) {
   try {
     const { items, addressId, couponCode } = req.body;
 
-    if (!items || !Array.isArray(items) || items.length === 0 || !addressId) {
-      return res
-        .status(400)
-        .json({ message: "items and addressId are required" });
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: "items are required" });
     }
 
     const preview = await orderService.previewOnlineOrderService({

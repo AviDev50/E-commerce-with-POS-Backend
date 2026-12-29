@@ -12,7 +12,6 @@ import { fail } from "../../utils/fail.js";
 import { resolveTaxBreakdown } from "../../utils/taxCalculator.js";
 import { generateOrderNumber } from "../../utils/orderNumberGenerator.js";
 import { computeCouponDiscount } from "../../utils/couponValidator.js";
-import { formatImageUrl } from "../../utils/formatImageUrl.js";
 import {resolveItemImage} from "../../utils/resolveItemImage.js"
 import { 
   DEFAULT_RETURN_WINDOW_DAYS,
@@ -54,7 +53,7 @@ interface CreateOnlineOrderInput {
 
 interface PreviewOrderInput {
   items: OrderItemInput[];
-  addressId: string;
+  addressId?: string;
   couponCode?: string;
   customerId: string;
 }
@@ -564,11 +563,14 @@ export async function createOnlineOrderService(data: CreateOnlineOrderInput) {
 // ==================== PREVIEW (read-only) ====================
 
 export async function previewOnlineOrderService(data: PreviewOrderInput) {
-  const address = await prisma.address.findUnique({
-    where: { id: data.addressId },
-  });
-  if (!address || address.customerId !== data.customerId) {
-    throw new Error("Address not found");
+  let address = null;
+  if (data.addressId) {
+    address = await prisma.address.findUnique({
+      where: { id: data.addressId },
+    });
+    if (!address || address.customerId !== data.customerId) {
+      throw new Error("Address not found");
+    }
   }
 
   const storeSettings = await prisma.storeSettings.findFirst();
@@ -587,23 +589,17 @@ export async function previewOnlineOrderService(data: PreviewOrderInput) {
       });
 
       let availableStock = product?.stock ?? 0;
-      let image: string | null = null;
-
-      if (product?.images) {
-        const parsed = JSON.parse(product.images || "[]");
-        image = parsed[0] ? formatImageUrl(parsed[0]) : null;
-      }
+      let variantImages: unknown = null;
 
       if (item.variantId) {
         const variant = await prisma.productVariant.findUnique({
           where: { id: item.variantId },
         });
         availableStock = variant?.stock ?? 0;
-        if (variant?.images) {
-          const parsedVariant = JSON.parse(variant.images || "[]");
-          if (parsedVariant[0]) image = formatImageUrl(parsedVariant[0]);
-        }
+        variantImages = variant?.images ?? null;
       }
+
+      const image = resolveItemImage(variantImages, product?.images);
 
       return {
         ...item,
@@ -634,14 +630,24 @@ export async function previewOnlineOrderService(data: PreviewOrderInput) {
     }
   }
 
-  const itemsWithTax = await buildItemsWithTax(
-    prisma as unknown as Prisma.TransactionClient,
-    resolvedItems,
-    address.country,
-    address.state,
-    storeCountry,
-    storeState,
-  );
+  const itemsWithTax = address
+    ? await buildItemsWithTax(
+        prisma as unknown as Prisma.TransactionClient,
+        resolvedItems,
+        address.country,
+        address.state,
+        storeCountry,
+        storeState,
+      )
+    : resolvedItems.map((item) => ({
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: item.quantity,
+        price: item.price,
+        subtotal: item.price * item.quantity,
+        taxAmount: 0,
+        taxBreakdown: [],
+      }));
 
   const totalTax = itemsWithTax.reduce((sum, i) => sum + i.taxAmount, 0);
   const total = subtotal - discount + totalTax;
@@ -666,6 +672,7 @@ export async function previewOnlineOrderService(data: PreviewOrderInput) {
     discount,
     tax: totalTax,
     total,
+    taxCalculated: Boolean(address),
     couponApplied:
       data.couponCode && !couponError ? data.couponCode.toUpperCase() : null,
     couponError: couponError ?? null,
