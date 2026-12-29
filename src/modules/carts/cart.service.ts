@@ -171,7 +171,7 @@ export async function addToCartService(
 export async function updateCartItemService(
   customerId: string,
   itemId: string,
-  quantity: number,
+  quantity: number,                     
 ) {
   if (!quantity || quantity < 1) {
     throw new Error("A valid quantity is required");
