@@ -45,7 +45,7 @@ export async function loginUser(req: Request, res: Response) {
       data: result,
     });
   } catch (error: any) {
-    return res.status(401).json({ message: error.message });
+    return res.status(error.statusCode || 401).json({ message: error.message });
   }
 }
 
@@ -60,7 +60,7 @@ export async function refreshAccessToken(req: Request, res: Response) {
     const result = await authService.refreshAccessTokenService(refreshToken);
     return res.status(200).json({ message: "Token refreshed", data: result });
   } catch (error: any) {
-    return res.status(401).json({ message: error.message });
+    return res.status(error.statusCode || 401).json({ message: error.message });
   }
 }
 

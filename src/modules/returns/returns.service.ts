@@ -507,47 +507,63 @@ export async function listPayouts(filters: {
   };
 }
 
+const UPI_UTR_REGEX = /^\d{12}$/;
+
 export async function completePayout(
   refundId: string,
   adminId: string,
   transactionRef: string,
 ) {
   const ref = String(transactionRef ?? "").trim();
-  if (ref.length < 6)
-    return fail("transactionRef (UTR) is required, at least 6 characters");
+  if (!UPI_UTR_REGEX.test(ref))
+    return fail("Valid 12-digit UPI UTR is required");
 
-  return prisma.$transaction(async (tx) => {
-    const marked = await tx.refund.updateMany({
-      where: {
-        id: refundId,
-        status: RefundStatus.PENDING,
-        payoutMethodId: { not: null },
-      },
-      data: {
-        status: RefundStatus.COMPLETED,
-        transactionRef: ref,
-        paidAt: new Date(),
-        processedById: adminId,
-        failureReason: null,
-      },
-    });
-    if (marked.count === 0)
-      return fail("Payout not found or not in PENDING status", 404);
-
-    const refund = await tx.refund.findUnique({
-      where: { id: refundId },
-      include: { returnRequest: { select: { id: true, type: true } } },
-    });
-
-    // RETURN tab REFUNDED hoti hai jab paisa chala jaye (EXCHANGE pehle hi EXCHANGED hai)
-    if (refund?.returnRequest?.type === ReturnType.RETURN) {
-      await tx.returnRequest.update({
-        where: { id: refund.returnRequest.id },
-        data: { status: ReturnStatus.REFUNDED },
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const duplicate = await tx.refund.findFirst({
+        where: { transactionRef: ref, id: { not: refundId } },
+        select: { id: true },
       });
+      if (duplicate)
+        return fail("This UTR has already been used for another payout", 409);
+
+      const marked = await tx.refund.updateMany({
+        where: {
+          id: refundId,
+          status: RefundStatus.PENDING,
+          payoutMethodId: { not: null },
+        },
+        data: {
+          status: RefundStatus.COMPLETED,
+          transactionRef: ref,
+          paidAt: new Date(),
+          processedById: adminId,
+          failureReason: null,
+        },
+      });
+      if (marked.count === 0)
+        return fail("Payout not found or not in PENDING status", 404);
+
+      const refund = await tx.refund.findUnique({
+        where: { id: refundId },
+        include: { returnRequest: { select: { id: true, type: true } } },
+      });
+
+      // RETURN tab REFUNDED hoti hai jab paisa chala jaye (EXCHANGE pehle hi EXCHANGED hai)
+      if (refund?.returnRequest?.type === ReturnType.RETURN) {
+        await tx.returnRequest.update({
+          where: { id: refund.returnRequest.id },
+          data: { status: ReturnStatus.REFUNDED },
+        });
+      }
+      return refund;
+    });
+  } catch (e: any) {
+    if (e?.code === "P2002") {
+      return fail("This UTR has already been used for another payout", 409);
     }
-    return refund;
-  });
+    throw e;
+  }
 }
 
 export async function failPayout(

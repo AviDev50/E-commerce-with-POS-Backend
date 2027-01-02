@@ -4,7 +4,8 @@ import { Role } from "@prisma/client";
 
 interface JwtPayload {
   id: string;
-  role: Role;
+  role?: Role;
+  type?: string;
 }
 
 export const verifyToken = (
@@ -25,6 +26,13 @@ export const verifyToken = (
       token,
       process.env.JWT_SECRET as string,
     ) as JwtPayload;
+
+    if (decoded.type === "customer" || !decoded.role) {
+      return res
+        .status(403)
+        .json({ message: "Invalid token type — staff token required" });
+    }
+
     req.user = { id: decoded.id, role: decoded.role };
     return next();
   } catch (error) {
