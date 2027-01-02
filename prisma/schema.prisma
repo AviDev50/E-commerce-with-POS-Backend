@@ -380,7 +380,7 @@ model Refund {
   shift           Shift?         @relation(fields: [shiftId], references: [id])
   payoutMethodId  String?
   payoutMethod    PayoutMethod?  @relation(fields: [payoutMethodId], references: [id])
-  transactionRef  String? // UTR
+  transactionRef  String?        @unique // UTR
   failureReason   String?
   paidAt          DateTime?
 

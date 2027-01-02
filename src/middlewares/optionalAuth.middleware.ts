@@ -4,7 +4,8 @@ import { Role } from "@prisma/client";
 
 interface JwtPayload {
   id: string;
-  role: Role;
+  role?: Role;
+  type?: string;
 }
 
 export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
@@ -17,7 +18,9 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
         token,
         process.env.JWT_SECRET as string,
       ) as JwtPayload;
-      req.user = { id: decoded.id, role: decoded.role };
+      if (decoded.type !== "customer" && decoded.role) {
+        req.user = { id: decoded.id, role: decoded.role };
+      }
     } catch {
       // as guest treating
     }

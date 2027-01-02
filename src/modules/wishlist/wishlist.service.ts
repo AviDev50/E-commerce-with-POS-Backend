@@ -1,4 +1,5 @@
 import prisma from "../../config/db.js"; // apne actual prisma client ka path check kar lena
+import { resolveItemImage } from "../../utils/resolveItemImage.js";
 
 // ==================== TOGGLE WISHLIST ====================
 export async function toggleWishlist(
@@ -44,6 +45,7 @@ export async function getWishlist(customerId: string) {
       name: item.product.name,
       variantName: item.variant?.name ?? null,
       slug: item.product.slug,
+      image: resolveItemImage(item.variant?.images, item.product.images),
       displayPrice: price,
       stock,
       isAvailable,
